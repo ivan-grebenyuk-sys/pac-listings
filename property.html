@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Availability</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; padding: 16px; color: #222; }
+    .wrap { max-width: 1100px; margin: 0 auto; }
+    .title { font-size: 22px; font-weight: 700; margin: 0 0 8px; }
+    .sub { color: #666; margin: 0 0 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+    .card { border: 1px solid #e5e5e5; border-radius: 10px; padding: 12px; background: #fff; }
+    .name { font-weight: 700; margin: 0 0 6px; }
+    .meta { color: #555; margin: 0 0 10px; font-size: 14px; line-height: 1.35; }
+    .img { width: 100%; height: 170px; object-fit: cover; border-radius: 8px; background: #f3f3f3; }
+    .btns { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+    .btn { display: inline-block; padding: 9px 12px; border-radius: 8px; text-decoration: none; border: 1px solid #ccc; color: #222; font-size: 14px; }
+    .btn.primary { background: #111; color: #fff; border-color: #111; }
+    .status { padding: 10px 12px; border-radius: 8px; background: #f6f6f6; color: #444; }
+    .error { background: #fff1f1; color: #7a1a1a; border: 1px solid #f1b5b5; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1 class="title" id="pageTitle">Availability</h1>
+    <p class="sub" id="pageSub">Live availability pulled from Buildium.</p>
+
+    <div id="status" class="status">Loading…</div>
+    <div id="grid" class="grid" style="display:none;"></div>
+  </div>
+
+<script>
+  // CONFIG
+  const FEED_URL = "https://pacmanagement.managebuilding.com/Resident/PublicPages/XMLRentals.ashx";
+
+  function getParam(name, fallback) {
+    const v = new URLSearchParams(location.search).get(name);
+    return v && v.trim() ? v.trim() : fallback;
+  }
+
+  // Regex-based parsing is intentional: it avoids XML namespace quirks.
+  function getTag(block, tag) {
+    const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i"));
+    return m ? m[1].trim() : "";
+  }
+
+  function firstSrc(block) {
+    // Try to find first <Src>…</Src> inside a <File> block (listing image)
+    const m = block.match(/<Src>([\s\S]*?)<\/Src>/i);
+    return m ? m[1].trim() : "";
+  }
+
+  function decodeXml(s) {
+    return s
+      .replaceAll("&amp;", "&")
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&quot;", "\"")
+      .replaceAll("&apos;", "'");
+  }
+
+  async function load() {
+    const ids = getParam("ids", "17248"); // Stonefield Place default
+    const idSet = new Set(ids.split(",").map(x => x.trim()).filter(Boolean));
+
+    // Nice page title
+    const title = getParam("title", "Stonefield Place - Current Availability");
+    document.getElementById("pageTitle").textContent = title;
+
+    const status = document.getElementById("status");
+    const grid = document.getElementById("grid");
+
+    try {
+      const res = await fetch(FEED_URL, { cache: "no-store" });
+      if (!res.ok) throw new Error(`Feed request failed: ${res.status}`);
+      const xml = await res.text();
+
+      // Split into <Property> blocks
+      const blocks = xml.match(/<Property>[\s\S]*?<\/Property>/gi) || [];
+
+      // Filter to properties whose <PropertyID><Identification><IDValue> matches one of our ids
+      const filtered = blocks.filter(b => {
+        const pid = (b.match(/<PropertyID>[\s\S]*?<IDValue>(\d+)<\/IDValue>[\s\S]*?<\/PropertyID>/i) || [])[1];
+        return pid && idSet.has(pid);
+      });
+
+      if (!filtered.length) {
+        status.classList.remove("error");
+        status.textContent = "No available units at this time.";
+        grid.style.display = "none";
+        return;
+      }
+
+      // Render cards
+      const cards = filtered.map(b => {
+        const marketingName = decodeXml(getTag(b, "MarketingName"));
+        const addr = decodeXml(getTag(b, "Address"));
+        const city = decodeXml(getTag(b, "City"));
+        const state = decodeXml(getTag(b, "State"));
+        const zip = decodeXml(getTag(b, "PostalCode"));
+        const rent = decodeXml(getTag(b, "EffectiveRent") || getTag(b, "MarketRent"));
+        const beds = decodeXml(getTag(b, "Bedrooms"));
+        const baths = decodeXml(getTag(b, "Bathrooms"));
+        const sqft = decodeXml(getTag(b, "SquareFeet"));
+        const detailsUrl = decodeXml(getTag(b, "FloorplanAvailabilityURL"));
+        const img = decodeXml(firstSrc(b));
+
+        const metaParts = [];
+        if (beds || baths) metaParts.push(`${beds || "?"} Bed - ${baths || "?"} Bath`);
+        if (sqft) metaParts.push(`Size: ${sqft} sf`);
+        if (rent) metaParts.push(`Rent: ${rent}`);
+
+        const addressLine = [addr, city, state, zip].filter(Boolean).join(", ");
+
+        return `
+          <div class="card">
+            ${img ? `<img class="img" src="${img}" alt="">` : `<div class="img"></div>`}
+            <p class="name">${marketingName || "Available Unit"}</p>
+            <div class="meta">
+              ${addressLine ? `${addressLine}<br>` : ""}
+              ${metaParts.join(" • ")}
+            </div>
+            <div class="btns">
+              ${detailsUrl ? `<a class="btn primary" href="${detailsUrl}" target="_blank" rel="noopener">View details / Apply</a>` : ""}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      grid.innerHTML = cards;
+      status.style.display = "none";
+      grid.style.display = "grid";
+
+    } catch (e) {
+      status.classList.add("error");
+      status.textContent = "Could not load availability right now. Please refresh or try again later.";
+      console.error(e);
+    }
+  }
+
+  load();
+</script>
+</body>
+</html>
